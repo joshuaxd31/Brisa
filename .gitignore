@@ -1,0 +1,16 @@
+/dist/
+/results/
+/portable-x64/
+/Profile/
+__pycache__/
+*.pyc
+*.exe
+*.dll
+*.o
+*.a
+*.zip
+*.log
+*.csv
+tabs.bin
+.env
+.env.*

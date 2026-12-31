@@ -1,0 +1,2 @@
+# Preserve byte-for-byte release inputs, including embedded scripts and certificates.
+* -text

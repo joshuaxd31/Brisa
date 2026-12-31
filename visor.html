@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Brisa · Memory viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#172f40;font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:clamp(16px,4vh,44px) auto;padding:0 24px}header,section,nav,.row{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{margin-bottom:20px}h1{font-size:21px;letter-spacing:-.6px;margin:0}h1 span,small,footer,#name,#meta{font-weight:400;color:#536c7c}
+svg{background:#076f69;border-radius:11px;padding:7px}#name{margin-left:auto;max-width:42%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+button,select{max-width:100%;border:1px solid #cedae0;background:white;color:inherit;padding:8px 14px;font:600 13px system-ui;border-radius:7px;cursor:pointer}
+button:hover{background:#eef6f6}button:disabled{opacity:.52;cursor:default}#open{background:#076f69;color:white;border-color:transparent}#open:hover{background:#045650}
+article{background:white;border:1px solid #d7e2e7;border-radius:14px;box-shadow:0 4px 16px #24465706;padding:20px 24px}
+#empty{display:grid;place-content:center;text-align:center;min-height:320px;border:2px dashed #b6cecf;border-radius:9px;background:#f8fbfb;color:#536c7c}
+#empty b{font-size:20px;color:#183f49;margin-bottom:6px}body.drag article{outline:3px solid #0a9688;background:#effbf9}
+[hidden]{display:none!important}#error{color:#a03626;margin:0 0 12px}#error:empty{display:none}h2{font-size:15px;margin:0}#reset{margin-left:auto}
+nav{margin:17px 0 8px;gap:8px 20px;font-size:13px}label{cursor:pointer;display:flex;align-items:center;gap:6px}input{accent-color:var(--c);margin:0;width:15px;height:15px}
+label:has(:disabled){opacity:.55;cursor:default}#plot{height:clamp(265px,41vh,510px);position:relative;touch-action:none;cursor:crosshair;user-select:none}
+canvas{width:100%;height:100%;display:block}#band,#tip{pointer-events:none;position:absolute}#band{top:16px;bottom:32px;background:#007f7520;border-inline:1px solid #007f7599}
+#tip{background:#132e3df5;color:white;white-space:pre-line;font-size:12px;line-height:1.8;padding:10px 14px;border-radius:8px;box-shadow:0 5px 16px #132e3d22;max-width:100%}
+#detail[aria-pressed=true]{background:#076f69;color:white}#range{color:#076f69;font-size:13px}
+.row{border-top:1px solid #e0e8ec;margin-top:15px;padding-top:17px;align-items:flex-start;gap:30px}.row>div{flex:1;min-width:min(100%,340px)}
+table{width:100%;border-collapse:collapse;margin-top:6px;font-size:13px}td,th{text-align:right;padding:4px 0;border-bottom:1px solid #eef2f4}th{color:#536c7c;font-weight:500}
+td:first-child,th:first-child{text-align:left}td:not(:first-child){font-weight:600}small,footer{font-size:12px}footer{margin:12px 2px}
+@media(max-width:720px){main{padding:0 10px}article{padding:14px}#name{order:5;max-width:100%;margin:0}#open{margin-left:auto}header{gap:8px}h1{font-size:17px}}
+</style>
+<main>
+<header><svg width="38" height="38" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 13H6L10 4L14 20L18 10L20 13H23" fill="none" stroke="white" stroke-width="2.2" stroke-linejoin="round"/></svg>
+<h1>Brisa 2 <span> / Memory viewer</span></h1><select hidden id="runs" aria-label="Embedded recording"></select><span id="name">Local analysis</span>
+<button id="open">Open CSV</button><input type="file" id="file" accept=".csv,text/csv" hidden></header>
+<p id="error" role="alert"></p>
+<article>
+<div id="empty"><b>Drop a CSV recording here</b>Use a Brisa recording (F9 or command line) or an external log.</div>
+<div id="viewer" hidden>
+<section><h2 id="heading">Memory · MB</h2><select id="metric" hidden aria-label="External profile metric"><option value="0">Memory · MB</option><option value="8">CPU · %</option><option value="9">Processes</option></select><span id="meta"></span><button id="reset">Show all</button></section>
+<nav aria-label="Scale and series"><button id="detail" aria-pressed="false">Zoom in on resident RAM</button><span id="range" hidden></span><div id="legend" style="display:contents"></div></nav>
+<div id="plot"><canvas id="chart" aria-label="Memory in MB over time in milliseconds"></canvas><div hidden id="band"></div><div hidden id="tip"></div></div>
+<small>Drag to zoom in. Hover to inspect a sample. Double-click to show all.</small>
+<div class="row"><div><h2>Samples in range</h2>
+<table><thead><tr><th>Memory</th><th>Min. (MB)</th><th>Max. (MB)</th></tr></thead><tbody id="stats"></tbody></table></div>
+<div><h2>Overall peaks</h2><table id="peaks"></table>
+<small id="note"></small></div></div>
+</div></article>
+<footer>Local only · Offline · 1 MB = 1,000,000 bytes · Wikipedia reference: 8 MB · Raw samples</footer>
+</main>
+<script>
+'use strict';
+const recordings = /*RECORDINGS*/{};
+const sources = /*LABELS*/{};
+const $=id=>document.getElementById(id), plot=$('plot'), canvas=$('chart'), ctx=canvas.getContext('2d'), tip=$('tip'), band=$('band');
+const full='ms,ws_bytes,peak_ws_bytes,private_ws_bytes,commit_bytes,peak_commit_bytes,phase,images';
+const short='ms,ws_bytes,peak_ws_bytes,commit_bytes,peak_commit_bytes';
+const profile='ms,interval_ms,cpu_100ns,cpu_pct,total_processes,tree_count,pids,missing_pids,private_unknown_pids,ws_bytes,private_ws_bytes,commit_bytes,host_peak_ws_bytes,host_peak_commit_bytes,job_peak_commit_bytes,phase,title';
+const phases=['startup','network','layout','reading / video','error','shutdown'], labels=['','Resident RAM','Private resident RAM','Committed memory','Peak resident RAM','Peak committed memory'];
+const colors=['','#00796c','#305ddd','#843ab1','#ad5912','#b83261',null,null,'#305ddd','#00796c'], series=[1,2,3,4,5], boxes=[];
+const metric=$('metric'), activity={8:'CPU · %',9:'Processes'};
+const fmt=new Intl.NumberFormat('en-US',{maximumFractionDigits:3}), num=n=>fmt.format(n), mb=v=>Number.isFinite(v)?num(v/1e6):'—';
+let rows=[], lo=0, hi=0, start=null, left=55, right, bottom, span, token=0;
+for(const k of series){
+  const label=document.createElement('label'), box=boxes[k]=document.createElement('input');
+  box.type='checkbox'; box.style.setProperty('--c',colors[k]); box.onchange=draw;
+  label.append(box,labels[k]); $('legend').append(label);
+}
+function source(header){
+  if(header===full) return 'Internal';
+  if(header===short) return 'External · bench.py';
+  if(header===profile || header.startsWith(profile+',')) return 'External profile · CPU and processes';
+}
+function oddQuotes(line){return (line.match(/"/g)||[]).length%2;}
+function parse(text){
+  const lines=text.trim().split(/\r?\n/), header=lines[0].trim(), external=header===short, tree=header.startsWith(profile), data=[];
+  if(!source(header)) throw Error('CSV header is incompatible. Use a Brisa, bench.py or profile.py recording.');
+  for(let i=1;i<lines.length;i++){
+    if(!lines[i].trim()) continue;
+    // The first 16 profile fields precede the title, which can span quoted lines.
+    const fields=lines[i].trim().split(',',tree?17:9), v=fields.map(Number);
+    if(!/^\d+(?:\.\d+)?$/.test(fields[0].trim()) || !Number.isFinite(v[0]) || (data.length && v[0]<data[data.length-1][0]))
+      throw Error(`Row ${i+1}: invalid timestamp.`);
+    if(tree){
+      if(fields.length!==17 || (fields[3] && (!/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(fields[3]) || !Number.isFinite(v[3]))) ||
+         ![fields[5],...fields.slice(9,16)].every(s=>/^\d*$/.test(s) && Number.isSafeInteger(Number(s))) || v[15]>=phases.length)
+        throw Error(`Row ${i+1}: invalid profile data.`);
+      if(fields[16].startsWith('"') && oddQuotes(lines[i])){
+        do {if(++i===lines.length) throw Error('CSV title has an unclosed quote.');} while(!oddQuotes(lines[i]));
+      }
+      const get=j=>fields[j]?v[j]:null;
+      data.push([v[0],get(9),get(10),get(11),get(12),get(13),get(15),null,get(3),get(5)]);
+      continue;
+    }
+    if(v.length!==(external?5:8) ||
+       fields.some((s,j)=>j && !/^\d+$/.test(s.trim()) && !(j===3&&!external&&s.trim()==='-1')) ||
+       !v.slice(1).every(Number.isSafeInteger) || v[6]>=phases.length) throw Error(`Row ${i+1}: invalid data.`);
+    data.push(external?[v[0],v[1],null,v[3],v[2],v[4]]:[v[0],v[1],v[3]<0?null:v[3],v[4],v[2],v[5],v[6],v[7]]);
+  }
+  if(!data.some(r=>r[1]!==null)) throw Error('The file contains no RAM samples.');
+  return data;
+}
+function load(text,name){
+  rows=parse(text); $('error').textContent=''; $('name').textContent=name;
+  const tree=rows[0].length===10;
+  metric.hidden=!tree; $('heading').hidden=tree; metric.value='0';
+  $('note').textContent=tree?'Memory and CPU cover the process tree. Peaks cover the main process only. CPU is a share of total system capacity. On short intervals, Windows timer rounding can push it above 100%. See resumen.json for the weighted mean.':
+    rows[0].length===6?'External log from bench.py: samples and peaks cover brisa.exe only.':
+    'Windows tracks Brisa peaks between samples. The internal meter also records the highest combined usage it observes for Brisa and its helpers. It may miss brief spikes in helper processes.';
+  for(const k of series){boxes[k].disabled=!rows.some(r=>r[k]!==null); boxes[k].checked=!boxes[k].disabled;}
+  $('peaks').innerHTML=[4,5].map(k=>`<tr><td>${labels[k]}</td><td>${mb(rows.reduce((m,r)=>r[k]===null?m:Math.max(m,r[k]),-Infinity))} MB</td></tr>`).join('');
+  $('empty').hidden=true; $('viewer').hidden=false; $('detail').setAttribute('aria-pressed','false'); reset();
+}
+async function openFiles(files){
+  const id=++token;
+  if(files.length!==1){$('error').textContent='Select one CSV file.';return;}
+  const file=files[0];
+  try{const text=await file.text(); if(id===token){load(text,file.name);$('runs').selectedIndex=-1;}}
+  catch(e){if(id===token) $('error').textContent='Could not open CSV. '+e.message;}
+}
+$('open').onclick=()=>$('file').click();
+$('file').onchange=e=>{openFiles(e.target.files);e.target.value='';};
+window.ondragover=e=>{e.preventDefault();document.body.classList.add('drag');};
+window.ondragleave=e=>{if(!e.relatedTarget) document.body.classList.remove('drag');};
+window.ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');openFiles(e.dataTransfer.files);};
+function reset(){lo=0;hi=rows.length-1;draw();}
+$('reset').onclick=plot.ondblclick=reset;
+metric.onchange=draw;
+$('detail').onclick=()=>{
+  const button=$('detail');button.setAttribute('aria-pressed',button.getAttribute('aria-pressed')!=='true');draw();
+};
+function hide(){start=null;band.hidden=tip.hidden=true;}
+function x(i){return span?left+(right-left)*(rows[i][0]-rows[lo][0])/span:(left+right)/2;}
+function draw(){
+  if(!rows.length) return;
+  hide(); span=rows[hi][0]-rows[lo][0];
+  const key=Number(metric.value), detail=!key && $('detail').getAttribute('aria-pressed')==='true';
+  $('detail').hidden=!!key; $('legend').hidden=detail||!!key; $('range').hidden=!detail&&!key;
+  canvas.setAttribute('aria-label',(activity[key]||'Memory in MB')+' over time in milliseconds');
+  $('detail').textContent=detail?'Back to series':'Zoom in on resident RAM';
+  const visible=key?[key]:detail?[1]:series.filter(k=>boxes[k].checked), low=Array(10).fill(Infinity), high=Array(10).fill(-Infinity);
+  const measured=key?[...series,key]:series;
+  for(let i=lo;i<=hi;i++) for(const k of measured){const v=rows[i][k];if(v!==null){low[k]=Math.min(low[k],v);high[k]=Math.max(high[k],v);}}
+  $('stats').innerHTML=[1,2,3].map(k=>`<tr><td>${labels[k]}</td><td>${mb(low[k])}</td><td>${mb(high[k])}</td></tr>`).join('');
+  const cadence=hi>lo?num(span/(hi-lo))+' ms':'—';
+  $('meta').textContent=`${num(rows[lo][0])} – ${num(rows[hi][0])} ms  ·  ${num(hi-lo+1)} ${hi===lo?'sample':'samples'}  ·  Average interval: ${cadence}`;
+  $('reset').disabled=lo===0&&hi===rows.length-1;
+  const w=plot.clientWidth,h=plot.clientHeight,dpr=devicePixelRatio||1;
+  canvas.width=w*dpr; canvas.height=h*dpr; ctx.scale(dpr,dpr);ctx.font='12px system-ui';
+  let floor=0, top;
+  if(key){
+    top=Math.max(1,Math.ceil(high[key]*(key===8?1.06:1)));
+    $('range').textContent=Number.isFinite(low[key])?`Min.: ${num(low[key])} · Max.: ${num(high[key])}`:'No samples in range';
+  }else if(detail && Number.isFinite(low[1])){
+    const delta=high[1]-low[1], padding=Math.max(4096,delta*.08);
+    top=(high[1]+padding)/1e6; floor=Math.max(0,low[1]-padding)/1e6;
+    $('range').textContent=`Resident RAM · adjusted scale · max − min: ${num(delta)} B`;
+  }else{
+    top=Math.ceil(Math.max(8,...visible.map(k=>high[k]/1e6))*1.06);
+    $('range').textContent='No RAM samples in range';
+  }
+  left=Math.max(48,ctx.measureText(num(top)+'000').width+12); right=w-24;bottom=h-32;
+  const y=v=>bottom-(bottom-16)*(v-floor)/(top-floor);
+  function line(a,b,c,d,color){ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);ctx.stroke();}
+  ctx.fillStyle='#536c7c';ctx.textAlign='right';
+  for(let i=0;i<=5;i++){
+    const v=key===9?Math.ceil(top/5)*i:floor+(top-floor)*i/5;
+    if(v>top && key===9) break;
+    line(left,y(v),right,y(v),'#e2e9ee');ctx.fillText(num(v),left-9,y(v)+4);
+  }
+  const ticks=span?Math.max(1,Math.min(Math.floor(span),Math.floor((right-left)/120))):0;
+  for(let i=0;i<=ticks;i++){
+    const t=span*i/(ticks||1), a=span?left+(right-left)*t/span:x(lo);
+    ctx.textAlign=!span?'center':i===0?'left':i===ticks?'right':'center';
+    ctx.fillText(num(rows[lo][0]+t)+' ms',a,h-9);
+  }
+  if(!key && floor<=8 && top>=8){ctx.setLineDash([5,4]);line(left,y(8),right,y(8),'#b94d37');ctx.fillStyle='#a13e2d';ctx.textAlign='right';ctx.fillText('8 MB',right,y(8)-5);}
+  const divisor=key?1:1e6;
+  for(const k of visible){
+    const peak=k===4||k===5;
+    ctx.setLineDash(peak?[6,4]:[]);ctx.lineWidth=peak?1.5:2;ctx.strokeStyle=ctx.fillStyle=colors[k];ctx.beginPath();
+    let connected=false;
+    for(let i=lo;i<=hi;i++){
+      const v=rows[i][k];if(v===null){connected=false;continue;}
+      const a=x(i), b=y(v/divisor);
+      if(connected){if(peak||k===9) ctx.lineTo(a,y(rows[i-1][k]/divisor));ctx.lineTo(a,b);}else ctx.moveTo(a,b);
+      if(hi-lo<80 || (!connected && (i===hi || rows[i+1][k]===null))) ctx.fillRect(a-2,b-2,4,4);
+      connected=true;
+    }
+    ctx.stroke();
+  }
+}
+function cursor(e){return Math.max(left,Math.min(right,e.clientX-plot.getBoundingClientRect().left));}
+function nearest(a){
+  let l=lo,r=hi;
+  while(l<r){const m=Math.floor((l+r)/2);if(x(m)<a) l=m+1;else r=m;}
+  return l>lo&&a-x(l-1)<x(l)-a?l-1:l;
+}
+plot.onpointerdown=e=>{if(e.button===0){start=cursor(e);tip.hidden=true;plot.setPointerCapture(e.pointerId);}};
+plot.onpointermove=e=>{
+  const a=cursor(e), i=nearest(a), r=rows[i];
+  band.hidden=false;band.style.left=(start===null?x(i):Math.min(start,a))+'px';band.style.width=(start===null?0:Math.abs(a-start))+'px';
+  if(start!==null) return;
+  tip.hidden=false;
+  tip.textContent=`${num(r[0])} ms · Phase: ${phases[r[6]]??'—'} · Images: ${r[7]??'—'}\n`+
+    series.map(k=>labels[k]+': '+(r[k]===null?'no data':`${mb(r[k])} MB  (${num(r[k])} B)`)).join('\n')+
+    (r.length===10?`\nCPU: ${r[8]===null?'no data':num(r[8])+'%'} · Processes: ${r[9]??'no data'}`:'');
+  tip.style.left=Math.max(0,a+tip.offsetWidth+18<plot.clientWidth?a+14:a-tip.offsetWidth-14)+'px';tip.style.top='20px';
+};
+plot.onpointerup=e=>{
+  if(start===null) return;
+  const a=cursor(e), b=start, first=nearest(Math.min(a,b)), last=nearest(Math.max(a,b));hide();
+  if(Math.abs(a-b)>4 && last>first){lo=first;hi=last;draw();}
+};
+plot.onpointerleave=()=>{if(start===null) hide();};plot.onpointercancel=hide;
+new ResizeObserver(draw).observe(plot);
+const menu=$('runs');
+for(const [name,text] of Object.entries(recordings)){
+  const type=source(text.split('\n',1)[0].trim());
+  const origin=sources[name.split('/')[0]];
+  if(type) menu.add(new Option((origin?origin+' · ':'')+name.replace(/\/(?:in|ex)ternal\.csv$/,'')+' · '+type,name));
+}
+menu.onchange=()=>{++token;try{load(recordings[menu.value],menu.value);}catch(e){$('error').textContent=e.message;}};
+if(menu.length){menu.hidden=false;menu.onchange();}
+</script>
+</html>
